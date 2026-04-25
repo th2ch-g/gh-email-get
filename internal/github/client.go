@@ -1,6 +1,8 @@
-// Package github wraps go-gh's REST client with the two endpoints we need:
-// listing a user's owned repositories and listing the commits a user authored
-// in a given repository. Both endpoints paginate via the Link header.
+// Package github wraps go-gh's REST client with the endpoints we need:
+// listing a user's owned repositories, listing the commits a user authored
+// in a given repository, and discovering external repositories the user
+// has contributed to via the search/commits API. Endpoints paginate via
+// the Link header.
 package github
 
 import (
@@ -64,6 +66,51 @@ func (c *Client) ListOwnedRepos(user string) ([]Repo, error) {
 		path = next
 	}
 	return all, nil
+}
+
+// RepoRef is a minimal owner/repo identifier used by the search results.
+type RepoRef struct {
+	Owner string
+	Name  string
+}
+
+// searchCommitsResp is the subset of the search/commits payload we read.
+type searchCommitsResp struct {
+	Items []struct {
+		Repository struct {
+			Name  string `json:"name"`
+			Owner struct {
+				Login string `json:"login"`
+			} `json:"owner"`
+		} `json:"repository"`
+	} `json:"items"`
+}
+
+// SearchContributedRepos uses the GitHub search/commits API to discover repositories
+// (including ones the user does not own) where user has authored at least one commit.
+// Note: this endpoint has a tighter rate limit (30 req/min when authenticated) and
+// returns at most 1000 results; we de-duplicate by owner/name.
+func (c *Client) SearchContributedRepos(user string) ([]RepoRef, error) {
+	path := fmt.Sprintf("search/commits?q=author:%s&per_page=100", user)
+	seen := make(map[string]struct{})
+	var refs []RepoRef
+	for path != "" {
+		var page searchCommitsResp
+		next, err := c.getPage(path, &page)
+		if err != nil {
+			return nil, fmt.Errorf("search commits for %s: %w", user, err)
+		}
+		for _, it := range page.Items {
+			key := it.Repository.Owner.Login + "/" + it.Repository.Name
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			refs = append(refs, RepoRef{Owner: it.Repository.Owner.Login, Name: it.Repository.Name})
+		}
+		path = next
+	}
+	return refs, nil
 }
 
 // ListCommitsByAuthor returns every commit in repo (owned by owner) authored by user.

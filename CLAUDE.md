@@ -17,7 +17,12 @@ Spec:
   ```
 - `start_date` / `last_date` are the earliest and latest commit dates (UTC, `YYYYMMDD`) on which that email appeared.
 
-Invocation: `gh email-get <url-or-username>`
+Invocation: `gh email-get [flags] <url-or-username>`
+
+Flags:
+- `--quiet` — suppress progress messages on stderr.
+- `--include-fork` (default `true`) — include forked repositories owned by the user. Set to `false` to skip them.
+- `--contributions` (default `false`) — also scan external repos the user has authored commits in, discovered via the GitHub `search/commits` API. Tighter rate limit (30 req/min authenticated) and capped at 1000 results.
 
 ## Stack
 
@@ -64,7 +69,11 @@ go test ./internal/collect -run TestX   # single test
 go vet ./... && gofmt -l .              # lint / format check
 ```
 
-Releasing follows the gh extension convention: tag `vX.Y.Z`, build per-platform binaries named `gh-email-get_<os>_<arch>` via GitHub Actions, and upload them to the release. `gh extension install` will pick the matching asset.
+Releasing is automated by `.github/workflows/release.yml`, which uses the
+`cli/gh-extension-precompile@v2` action. Tag `vX.Y.Z` and push the tag — the
+workflow builds per-platform binaries named `gh-email-get_<os>_<arch>` and
+attaches them to a GitHub Release. `gh extension install` picks the matching
+asset automatically.
 
 ## Conventions
 
