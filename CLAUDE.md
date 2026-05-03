@@ -4,20 +4,29 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-`gh-email-get` is a [GitHub CLI extension](https://docs.github.com/en/github-cli/github-cli/creating-github-cli-extensions) that resolves the public email addresses a given GitHub user has authored commits with, by walking that user's owned public repositories via the GitHub REST API.
+`gh-email-get` is a [GitHub CLI extension](https://docs.github.com/en/github-cli/github-cli/creating-github-cli-extensions) that surfaces the public email addresses behind GitHub commits — either every email a given user has authored commits with (across their owned public repos), or every contributor → emails mapping for a single repository — via the GitHub REST API.
 
-Spec:
+Spec — two modes, dispatched on argument shape:
 
-- Argument: a GitHub URL (`https://github.com/<user>`) **or** a bare username.
-- Output: JSON array on stdout, one entry per unique email observed in commits authored by the target user across their owned public repos.
+**User mode** — argument is `<user>`, `github.com/<user>`, or `https://github.com/<user>`.
+Walks every owned public repo (and optionally contributions) and emits one entry per unique author email with first/last seen dates.
   ```json
   [
     {"email": "76892059+th2ch-g@users.noreply.github.com", "start_date": "YYYYMMDD", "last_date": "YYYYMMDD"}
   ]
   ```
-- `start_date` / `last_date` are the earliest and latest commit dates (UTC, `YYYYMMDD`) on which that email appeared.
 
-Invocation: `gh email-get [flags] <url-or-username>`
+**Repo mode** — argument is `<owner>/<repo>`, `github.com/<owner>/<repo>`, or `https://github.com/<owner>/<repo>(.git)`.
+Walks every commit in that single repository and emits one entry per contributor with the distinct emails they have authored commits with.
+  ```json
+  [
+    {"user": "th2ch-g", "emails": ["76892059+th2ch-g@users.noreply.github.com"]}
+  ]
+  ```
+
+`start_date` / `last_date` are UTC `YYYYMMDD`. Repo-mode `user` is the GitHub login when attribution exists, otherwise the Git author name (see `github.Commit.AuthorLogin`).
+
+Invocation: `gh email-get [flags] <username-or-url|owner/repo>`
 
 Flags:
 - `--quiet` — suppress progress messages on stderr.
@@ -35,15 +44,18 @@ Flags:
 Single-binary CLI. Suggested package layout (when scaffolding):
 
 ```
-main.go              // arg parsing, JSON marshalling, exit codes
-internal/resolver/   // URL or username -> canonical username
-internal/github/     // go-gh REST client wrapper (list owned repos, list commits by author)
-internal/collect/    // commit stream -> map[email]{first,last time.Time}
+main.go              // arg parsing, dispatch on Target.Kind (runUserMode | runRepoMode), JSON output
+internal/resolver/   // arg -> Target{Kind: User|Repo, User, Repo}
+internal/github/     // go-gh REST client wrapper (list owned repos, list commits by author, list all commits in a repo)
+internal/collect/    // user mode: commit stream -> []Entry{email, start, last}
+                     // repo mode: commit stream -> []UserEntry{user, emails[]}
 ```
 
 Data flow:
 
-1. **Resolve input** — accept `<user>`, `https://github.com/<user>`, or `github.com/<user>`. Trim trailing slash. Reject anything that contains a second path segment (we are not handling repo URLs here).
+1. **Resolve input** — `resolver.ResolveTarget` returns `Target{Kind, User, Repo}`. Repo references (`<owner>/<repo>` or full URL with optional `.git`) are accepted; three+ path segments are still rejected.
+   - `Kind == KindRepo` → skip steps 2-3, fetch all commits in that one repo via `client.ListAllCommits`, then `collect.AggregateByUser`.
+   - `Kind == KindUser` → continue with the steps below.
 2. **List owned public repos** — `GET /users/{user}/repos?type=owner&per_page=100`, paginate via `Link: rel="next"`. Skip repos where `fork == true && parent.owner != user` only if we want to exclude forks (decision not finalized; default: include forks the user owns, since the user may have added their own commits).
 3. **List commits by author per repo** — `GET /repos/{user}/{repo}/commits?author={user}&per_page=100`, paginate. Empty repos return 409 Conflict — treat as empty, not as error.
 4. **Aggregate emails** — for each commit, consider `commit.author.email` (the email Git records for the commit's author identity). `commit.committer.email` is intentionally **not** aggregated by default since rebase/squash flows leak GitHub's own committer email; revisit if requirements change.
@@ -54,6 +66,7 @@ Constraints to keep in mind:
 - Authenticated REST rate limit is 5000 req/h. A user with hundreds of repos and thousands of commits can chew through this — when designing, prefer `per_page=100` and stop early if a repo is empty. Surface remaining quota from `X-RateLimit-Remaining` on failures.
 - Many users only ever expose a `noreply` email (`<id>+<user>@users.noreply.github.com`). That is a valid result, not an edge case to filter out.
 - Dates from the API are RFC3339 (`commit.author.date`). Convert to UTC before formatting `YYYYMMDD` so the same commit always maps to the same day regardless of the runner's TZ.
+- The `commits` payload has **two** author layers: `commit.author.{name,email,date}` (Git-recorded) and top-level `author.login` (GitHub attribution, **nullable** when the email isn't tied to a GitHub user). `Commit.Author` is a pointer for that reason — use `Commit.AuthorLogin()` which falls back to the Git author name.
 
 ## Build / run / test
 

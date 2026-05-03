@@ -28,13 +28,32 @@ type Repo struct {
 }
 
 // Commit is the subset of fields we read from /repos/{o}/{r}/commits.
+//
+// Two layers of "author" exist on this payload:
+//   - .commit.author.{name,email,date}  — what Git itself recorded.
+//   - .author.login                     — the GitHub account the commit was
+//     attributed to (may be null when the email isn't tied to a GitHub user).
 type Commit struct {
 	Commit struct {
 		Author struct {
+			Name  string    `json:"name"`
 			Email string    `json:"email"`
 			Date  time.Time `json:"date"`
 		} `json:"author"`
 	} `json:"commit"`
+	Author *struct {
+		Login string `json:"login"`
+	} `json:"author"`
+}
+
+// AuthorLogin returns the GitHub login if attribution exists, else falls back
+// to the Git-recorded author name. Some commits (e.g. authored by an email
+// not connected to any GitHub account) have a null top-level author.
+func (c Commit) AuthorLogin() string {
+	if c.Author != nil && c.Author.Login != "" {
+		return c.Author.Login
+	}
+	return c.Commit.Author.Name
 }
 
 // Client is a thin wrapper around api.RESTClient that exposes paginated helpers.
@@ -116,7 +135,16 @@ func (c *Client) SearchContributedRepos(user string) ([]RepoRef, error) {
 // ListCommitsByAuthor returns every commit in repo (owned by owner) authored by user.
 // Empty repos return 409 from the API; we treat that as zero commits, not an error.
 func (c *Client) ListCommitsByAuthor(owner, repo, user string) ([]Commit, error) {
-	path := fmt.Sprintf("repos/%s/%s/commits?author=%s&per_page=100", owner, repo, user)
+	return c.listCommits(fmt.Sprintf("repos/%s/%s/commits?author=%s&per_page=100", owner, repo, user), owner, repo)
+}
+
+// ListAllCommits returns every commit in repo regardless of author. Used by
+// the repo-scoped mode where we want a user → emails mapping for the whole repo.
+func (c *Client) ListAllCommits(owner, repo string) ([]Commit, error) {
+	return c.listCommits(fmt.Sprintf("repos/%s/%s/commits?per_page=100", owner, repo), owner, repo)
+}
+
+func (c *Client) listCommits(path, owner, repo string) ([]Commit, error) {
 	var all []Commit
 	for path != "" {
 		var page []Commit

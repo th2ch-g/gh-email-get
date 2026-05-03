@@ -33,7 +33,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	includeFork := fs.Bool("include-fork", true, "include forked repositories owned by the user")
 	contributions := fs.Bool("contributions", false, "also scan external repositories the user has contributed to (uses search/commits, stricter rate limit)")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: gh email-get [flags] <username-or-url>\n\n")
+		fmt.Fprintf(stderr, "Usage: gh email-get [flags] <username-or-url|owner/repo>\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -44,7 +44,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("expected exactly one argument")
 	}
 
-	user, err := resolver.Resolve(fs.Arg(0))
+	target, err := resolver.ResolveTarget(fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,21 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	targets, err := collectTargets(client, user, *includeFork, *contributions, progress)
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+
+	switch target.Kind {
+	case resolver.KindRepo:
+		return runRepoMode(client, target.User, target.Repo, progress, stderr, enc)
+	default:
+		return runUserMode(client, target.User, *includeFork, *contributions, progress, stderr, enc)
+	}
+}
+
+// runUserMode scans every owned (and optionally contributed-to) repo for the
+// target user and emits per-email date ranges.
+func runUserMode(client *github.Client, user string, includeFork, contributions bool, progress, stderr io.Writer, enc *json.Encoder) error {
+	targets, err := collectTargets(client, user, includeFork, contributions, progress)
 	if err != nil {
 		return err
 	}
@@ -75,11 +89,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(progress, "scanned %d commits authored by %s\n", len(allCommits), user)
 
-	entries := collect.Aggregate(allCommits, stderr)
+	return enc.Encode(collect.Aggregate(allCommits, stderr))
+}
 
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(entries)
+// runRepoMode scans a single repo and emits one entry per contributor with
+// the distinct emails they have authored commits with.
+func runRepoMode(client *github.Client, owner, repo string, progress, stderr io.Writer, enc *json.Encoder) error {
+	fmt.Fprintf(progress, "fetching commits for %s/%s...\n", owner, repo)
+	commits, err := client.ListAllCommits(owner, repo)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(progress, "scanned %d commits in %s/%s\n", len(commits), owner, repo)
+
+	return enc.Encode(collect.AggregateByUser(commits, stderr))
 }
 
 // collectTargets builds the de-duplicated list of repositories to scan.

@@ -1,4 +1,5 @@
-// Package collect aggregates a stream of commits into per-email date ranges.
+// Package collect aggregates a stream of commits into per-email date ranges
+// (user mode) or into a per-user list of emails (repo mode).
 package collect
 
 import (
@@ -9,6 +10,50 @@ import (
 
 	"github.com/th2ch-g/gh-email-get/internal/github"
 )
+
+// UserEntry is one row of the repo-mode JSON output: a contributor and the
+// distinct emails they have authored commits with in the scanned repository.
+type UserEntry struct {
+	User   string   `json:"user"`
+	Emails []string `json:"emails"`
+}
+
+// AggregateByUser groups commits by author (GitHub login when known, Git
+// author name as fallback) and returns one entry per user with their distinct
+// emails. Commits with an empty user or email are skipped with a warning.
+//
+// Both users and emails are de-duplicated case-sensitively (matching Aggregate)
+// and sorted alphabetically for deterministic output.
+func AggregateByUser(commits []github.Commit, warnW io.Writer) []UserEntry {
+	byUser := make(map[string]map[string]struct{})
+
+	for _, c := range commits {
+		user := c.AuthorLogin()
+		email := c.Commit.Author.Email
+		if user == "" || email == "" {
+			fmt.Fprintf(warnW, "warning: skipping commit with missing author login or email\n")
+			continue
+		}
+		emails, ok := byUser[user]
+		if !ok {
+			emails = make(map[string]struct{})
+			byUser[user] = emails
+		}
+		emails[email] = struct{}{}
+	}
+
+	entries := make([]UserEntry, 0, len(byUser))
+	for user, emails := range byUser {
+		list := make([]string, 0, len(emails))
+		for e := range emails {
+			list = append(list, e)
+		}
+		sort.Strings(list)
+		entries = append(entries, UserEntry{User: user, Emails: list})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].User < entries[j].User })
+	return entries
+}
 
 // Entry is one row in the final JSON output.
 type Entry struct {
